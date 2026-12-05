@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import lumantir from "../out/lumantir.js";
 import briefing from "../out/briefing.js";
-import { KEY, startFake } from "./fake-server.mjs";
+import { KEY, nodeFetch, startFake } from "./fake-server.mjs";
 
 const { Lumantir } = lumantir;
 const { briefingToMarkdown, addBriefingToNote, hasBriefing, marker, dailyNotePath, parentFolders, escapeMd, isoDate } = briefing;
@@ -11,7 +11,7 @@ const { briefingToMarkdown, addBriefingToNote, hasBriefing, marker, dailyNotePat
 async function report() {
   const s = await startFake();
   try {
-    return await new Lumantir({ apiKey: KEY, baseUrl: s.url }).briefing();
+    return await new Lumantir({ apiKey: KEY, baseUrl: s.url, fetch: nodeFetch }).briefing();
   } finally {
     await s.close();
   }

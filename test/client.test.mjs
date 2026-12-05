@@ -2,14 +2,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import lumantir from "../out/lumantir.js";
-import { KEY, startFake } from "./fake-server.mjs";
+import { KEY, nodeFetch, startFake } from "./fake-server.mjs";
 
 const { Lumantir, AuthError, PlanError, RateLimitError, LumantirError, ToolUnavailable, resolveRegion, keywords, MSG_DAY } = lumantir;
 
 async function withServer(opts, fn) {
   const s = await startFake(opts);
   try {
-    await fn(s, new Lumantir({ apiKey: KEY, baseUrl: s.url, cacheTtlMs: 0 }));
+    await fn(s, new Lumantir({ apiKey: KEY, baseUrl: s.url, cacheTtlMs: 0 , fetch: nodeFetch }));
   } finally {
     await s.close();
   }
@@ -46,13 +46,13 @@ test("now", () =>
 
 test("no key: refuses before any request", () =>
   withServer({}, async (s) => {
-    await assert.rejects(new Lumantir({ baseUrl: s.url }).now(), (e) => e instanceof AuthError && e.message.includes("lumantir.com/en/agente"));
+    await assert.rejects(new Lumantir({ baseUrl: s.url , fetch: nodeFetch }).now(), (e) => e instanceof AuthError && e.message.includes("lumantir.com/en/agente"));
     assert.equal(s.calls.length, 0);
   }));
 
 test("bad key", () =>
   withServer({}, async (s) => {
-    await assert.rejects(new Lumantir({ apiKey: "lum_wrong", baseUrl: s.url }).now(), AuthError);
+    await assert.rejects(new Lumantir({ apiKey: "lum_wrong", baseUrl: s.url , fetch: nodeFetch }).now(), AuthError);
   }));
 
 test("plan error message", () =>
@@ -130,7 +130,7 @@ test("server-sent events answers", () =>
   }));
 
 test("unreachable", async () => {
-  const lm = new Lumantir({ apiKey: KEY, baseUrl: "http://127.0.0.1:9/mcp", timeoutMs: 2000 });
+  const lm = new Lumantir({ apiKey: KEY, baseUrl: "http://127.0.0.1:9/mcp", timeoutMs: 2000 , fetch: nodeFetch });
   await assert.rejects(lm.now(), (e) => e instanceof LumantirError && e.message.includes("Could not reach"));
 });
 
@@ -138,7 +138,7 @@ test("cache reuses an identical answer", async () => {
   const s = await startFake();
   try {
     let t = 0;
-    const lm = new Lumantir({ apiKey: KEY, baseUrl: s.url, cacheTtlMs: 1000, now: () => t });
+    const lm = new Lumantir({ apiKey: KEY, baseUrl: s.url, cacheTtlMs: 1000, now: () => t , fetch: nodeFetch });
     await lm.now();
     await lm.briefing();
     assert.equal(s.tools().filter((x) => x === "estado_do_mundo").length, 1);

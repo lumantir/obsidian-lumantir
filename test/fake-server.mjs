@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 
 const FIX = JSON.parse(readFileSync(new URL("./fixtures.json", import.meta.url), "utf8"));
 export const KEY = "lum_test_key";
+
+/** Node's own fetch, handed to the client (the plugin hands it one built on Obsidian's requestUrl). */
+export const nodeFetch = (url, init) => fetch(url, init);
 const PAID = new Set(["ceu", "navios", "tensao"]);
 
 export class FakeServer {

@@ -2,7 +2,7 @@
  * Pure helpers for the plugin: the briefing as markdown and where it goes in the daily note.
  * No `obsidian` import, so they are unit-testable with node:test.
  */
-import { Report, Section } from "./lumantir";
+import { Report, Section, asText } from "./lumantir";
 
 export const DEFAULT_HEADING = "Lumantir briefing";
 export const DEFAULT_FORMAT = "YYYY-MM-DD";
@@ -19,7 +19,7 @@ export function hasBriefing(content: string, date: string): boolean {
 
 /** Escape characters Obsidian would read as links, tags, tables or formatting. */
 export function escapeMd(text: unknown): string {
-  return String(text ?? "")
+  return asText(text ?? "")
     .replace(/\\/g, "\\\\")
     .replace(/([`*_[\]<|$])/g, "\\$1")
     .replace(/#(?=[^\s#])/g, "\\#")

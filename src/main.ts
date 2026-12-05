@@ -1,4 +1,17 @@
-import { App, Editor, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, moment, normalizePath, requestUrl } from "obsidian";
+import {
+  App,
+  Editor,
+  MarkdownView,
+  Notice,
+  Plugin,
+  PluginSettingTab,
+  Setting,
+  SettingDefinitionItem,
+  TFile,
+  moment,
+  normalizePath,
+  requestUrl,
+} from "obsidian";
 import { FetchLike, KEY_URL, Lumantir, LumantirError, Report } from "./lumantir";
 import { DEFAULT_FORMAT, DEFAULT_HEADING, addBriefingToNote, briefingToMarkdown, dailyNotePath, hasBriefing, parentFolders } from "./briefing";
 
@@ -24,6 +37,11 @@ interface AppWithInternals {
   internalPlugins?: { getPluginById?: (id: string) => CorePlugin | undefined; plugins?: Record<string, CorePlugin> };
 }
 
+/** The one part of Obsidian's bundled moment used here, typed locally so it does not depend on moment's own typings. */
+interface DateFormatter {
+  format(format: string): string;
+}
+
 interface DailyNotesOptions {
   folder?: string;
   format?: string;
@@ -43,7 +61,7 @@ const obsidianFetch: FetchLike = async (url, init) => {
   return {
     status: r.status,
     headers: { get: (name: string) => lower[name.toLowerCase()] ?? null },
-    text: async () => r.text,
+    text: () => Promise.resolve(r.text),
   };
 };
 
@@ -95,7 +113,7 @@ export default class LumantirPlugin extends Plugin {
 
   /** Today's date in ISO form and as the daily note's file name. */
   private today(): { iso: string; path: string } {
-    const now = moment();
+    const now = (moment as unknown as () => DateFormatter)();
     const core = this.dailyNotesOptions();
     const format = (core?.format || "").trim() || DEFAULT_FORMAT;
     const folder = core ? core.folder || "" : this.settings.folder;
@@ -108,7 +126,7 @@ export default class LumantirPlugin extends Plugin {
     const plugin = internal?.getPluginById?.("daily-notes") ?? internal?.plugins?.["daily-notes"];
     if (!plugin?.enabled) return null;
     const options = plugin.instance?.options;
-    return options && typeof options === "object" ? (options as DailyNotesOptions) : {};
+    return options && typeof options === "object" ? options : {};
   }
 
   private client(): Lumantir {
@@ -175,27 +193,69 @@ class LumantirSettingTab extends PluginSettingTab {
     super(app, plugin);
   }
 
+  /** Obsidian 1.13+: the same rows, declared so they show up in the settings search. */
+  getSettingDefinitions(): SettingDefinitionItem[] {
+    return [
+      {
+        name: "Lumantir",
+        searchable: false,
+        render: (setting) => {
+          this.containerEl.addClass("lumantir-settings");
+          setting.settingEl.empty();
+          setting.settingEl.addClass("lumantir-settings", "lumantir-header");
+          this.renderBrand(setting.settingEl);
+        },
+      },
+      { name: "API key", desc: apiKeyDesc(), aliases: ["key", "lum_"], render: (setting) => this.apiKeySetting(setting) },
+      { name: "Daily notes folder", desc: FOLDER_DESC, render: (setting) => this.folderSetting(setting) },
+      { name: "Heading", desc: HEADING_DESC, render: (setting) => this.headingSetting(setting) },
+      { name: "Add on startup", desc: AUTO_DESC, render: (setting) => this.autoInsertSetting(setting) },
+      {
+        name: "Requests",
+        searchable: false,
+        render: (setting) => {
+          setting.settingEl.empty();
+          setting.settingEl.addClass("lumantir-settings", "lumantir-footer");
+          this.renderNote(setting.settingEl);
+        },
+      },
+    ];
+  }
+
+  /** Obsidian before 1.13 (and the fallback when the declarative settings are not used). */
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("lumantir-settings");
+    this.renderBrand(containerEl);
+    this.apiKeySetting(new Setting(containerEl));
+    this.folderSetting(new Setting(containerEl));
+    this.headingSetting(new Setting(containerEl));
+    this.autoInsertSetting(new Setting(containerEl));
+    this.renderNote(containerEl);
+  }
 
-    const brand = containerEl.createDiv({ cls: "lumantir-brand" });
+  private renderBrand(el: HTMLElement): void {
+    const brand = el.createDiv({ cls: "lumantir-brand" });
     brand.createEl("img", { attr: { src: LOGO_URL, alt: "" } });
     brand.createSpan({ cls: "lumantir-word", text: "L U M A N T I R" });
     const live = brand.createSpan({ cls: "lumantir-live" });
     live.createEl("i");
     live.appendText("live");
-    containerEl.createEl("p", { cls: "lumantir-tagline", text: "Today's world briefing in your daily note." });
+    el.createEl("p", { cls: "lumantir-tagline", text: "Today's world briefing in your daily note." });
+  }
 
-    new Setting(containerEl)
+  private renderNote(el: HTMLElement): void {
+    el.createEl("p", {
+      cls: "lumantir-note",
+      text: "Each briefing uses 4 of your plan's daily requests. Calls go only to lumantir.com over HTTPS with your key.",
+    });
+  }
+
+  private apiKeySetting(setting: Setting): void {
+    setting
       .setName("API key")
-      .setDesc(
-        createFragment((f) => {
-          f.appendText("Your lum_... key. ");
-          f.createEl("a", { text: "Get your key", href: KEY_URL });
-        }),
-      )
+      .setDesc(apiKeyDesc())
       .addText((text) => {
         text.inputEl.type = "password";
         text
@@ -206,10 +266,12 @@ class LumantirSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           });
       });
+  }
 
-    new Setting(containerEl)
+  private folderSetting(setting: Setting): void {
+    setting
       .setName("Daily notes folder")
-      .setDesc("Used only when the core Daily notes plugin is off. Notes are named YYYY-MM-DD.md.")
+      .setDesc(FOLDER_DESC)
       .addText((text) =>
         text
           .setPlaceholder("Journal")
@@ -219,10 +281,12 @@ class LumantirSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           }),
       );
+  }
 
-    new Setting(containerEl)
+  private headingSetting(setting: Setting): void {
+    setting
       .setName("Heading")
-      .setDesc("The briefing goes under this heading in the daily note.")
+      .setDesc(HEADING_DESC)
       .addText((text) =>
         text
           .setPlaceholder(DEFAULT_HEADING)
@@ -232,20 +296,28 @@ class LumantirSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           }),
       );
+  }
 
-    new Setting(containerEl)
+  private autoInsertSetting(setting: Setting): void {
+    setting
       .setName("Add on startup")
-      .setDesc("Once a day, when Obsidian opens, add the briefing to today's daily note.")
+      .setDesc(AUTO_DESC)
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.autoInsert).onChange(async (value) => {
           this.plugin.settings.autoInsert = value;
           await this.plugin.saveSettings();
         }),
       );
-
-    containerEl.createEl("p", {
-      cls: "lumantir-note",
-      text: "Each briefing uses 4 of your plan's daily requests. Calls go only to lumantir.com over HTTPS with your key.",
-    });
   }
+}
+
+const FOLDER_DESC = "Used only when the core Daily notes plugin is off. Notes are named YYYY-MM-DD.md.";
+const HEADING_DESC = "The briefing goes under this heading in the daily note.";
+const AUTO_DESC = "Once a day, when Obsidian opens, add the briefing to today's daily note.";
+
+function apiKeyDesc(): DocumentFragment {
+  return createFragment((f) => {
+    f.appendText("Your lum_... key. ");
+    f.createEl("a", { text: "Get your key", href: KEY_URL });
+  });
 }

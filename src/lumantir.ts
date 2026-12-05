@@ -192,8 +192,8 @@ export function resolveRegion(region: string): RegionNames {
 
 function points(items: unknown, limit = 4): string[] {
   if (!Array.isArray(items)) return [];
-  return items
-    .map((x) => (x === null || x === undefined ? "" : String(x).trim()))
+  return (items as unknown[])
+    .map((x) => (x === null || x === undefined ? "" : asText(x).trim()))
     .filter((x) => x)
     .slice(0, limit);
 }
@@ -210,7 +210,7 @@ export interface FetchLikeInit {
   method: string;
   headers: Record<string, string>;
   body: string;
-  signal?: unknown;
+  signal?: AbortSignal;
 }
 
 /** Any function shaped like `fetch(url, init)`. */
@@ -223,7 +223,7 @@ export interface LumantirOptions {
   timeoutMs?: number;
   /** "en" (default) or "pt". */
   language?: string;
-  /** Your own fetch; defaults to the global one. */
+  /** The fetch-like function that makes the requests (in Obsidian, one built on `requestUrl`). */
   fetch?: FetchLike;
   /** Reuse an identical answer for this long (ms). Default 60 s; 0 turns the cache off. */
   cacheTtlMs?: number;
@@ -233,15 +233,14 @@ export interface LumantirOptions {
   now?: () => number;
 }
 
-/** Host timers and abort, looked up at run time so the file needs neither DOM nor Node type definitions. */
-interface Timers {
-  AbortController?: new () => { signal: unknown; abort(): void };
-  setTimeout?: (fn: () => void, ms: number) => unknown;
-  clearTimeout?: (handle: unknown) => void;
-}
+/** A parsed JSON object from the server. Values are narrowed where they are read (see the helpers below). */
+export type Json = Record<string, unknown>;
 
-/** A parsed JSON object from the server, shaped like whatever JSON.parse returns. */
-type Json = Record<string, ReturnType<typeof JSON.parse>>;
+/** A signal that aborts after `ms`, where the host supports it. */
+function timeoutSignal(ms: number): AbortSignal | undefined {
+  if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") return undefined;
+  return AbortSignal.timeout(ms);
+}
 
 // ------------------------------------------------------------------------------------------------------------- client
 /**
@@ -270,10 +269,9 @@ export class Lumantir {
     this.cacheTtlMs = options.cacheTtlMs ?? 60_000;
     this.userAgent = options.userAgent || `lumantir-js/${CLIENT_VERSION}`;
     this.clock = options.now || (() => Date.now());
-    const globalFetch = (globalThis as unknown as { fetch?: FetchLike }).fetch;
-    const f = options.fetch || globalFetch;
+    const f = options.fetch;
     if (!f) throw new LumantirError("No fetch function available. Pass one in the options.");
-    this.fetchFn = options.fetch ? f : (url, init) => (globalFetch as FetchLike)(url, init);
+    this.fetchFn = f;
   }
 
   /** Forget cached answers. */
@@ -307,22 +305,18 @@ export class Lumantir {
 
     let res: FetchLikeResponse;
     let text: string;
-    const g = globalThis as unknown as Timers;
-    const ctrl = g.AbortController ? new g.AbortController() : null;
-    const timer = ctrl && g.setTimeout ? g.setTimeout(() => ctrl.abort(), this.timeoutMs) : null;
     try {
       res = await this.fetchFn(this.baseUrl, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: ctrl?.signal,
+        signal: timeoutSignal(this.timeoutMs),
       });
       text = await res.text();
     } catch (e) {
-      const why = e instanceof Error ? (e.name === "AbortError" ? "timed out" : describe(e)) : String(e);
+      const why =
+        e instanceof Error ? (e.name === "AbortError" || e.name === "TimeoutError" ? "timed out" : describe(e)) : asText(e);
       throw new LumantirError(`Could not reach Lumantir: ${why}`);
-    } finally {
-      if (timer !== null && g.clearTimeout) g.clearTimeout(timer);
     }
 
     const retry = toInt(res.headers.get("retry-after"));
@@ -333,15 +327,16 @@ export class Lumantir {
     const msg = parseBody(res.headers.get("content-type") || "", text);
     if (msg.error) {
       const err = msg.error;
-      const etext = String((err && err.message) || (typeof err === "object" ? JSON.stringify(err) : err));
-      if ((err.code === -32601 || err.code === -32602) && etext.toLowerCase().includes(tool.toLowerCase()))
+      const fields = obj(err);
+      const etext = fields.message ? asText(fields.message) : typeof err === "object" ? JSON.stringify(err) : asText(err);
+      if ((fields.code === -32601 || fields.code === -32602) && etext.toLowerCase().includes(tool.toLowerCase()))
         throw new ToolUnavailable(etext);
       throw classify(etext, retry);
     }
-    const result: Json = msg.result || {};
-    const rtext = (Array.isArray(result.content) ? result.content : [])
-      .filter((c: Json) => c && c.type === "text")
-      .map((c: Json) => c.text || "")
+    const result = obj(msg.result);
+    const rtext = records(result.content)
+      .filter((c) => c.type === "text")
+      .map((c) => str(c.text))
       .join("");
     if (result.isError) throw classify(rtext, retry);
 
@@ -353,8 +348,7 @@ export class Lumantir {
         data = { resposta: rtext };
       }
     }
-    if (!isObject(data)) data = { resposta: String(data) };
-    const d = data as Json;
+    const d: Json = isObject(data) ? data : { resposta: asText(data) };
     if (d.erro && !d.resposta) throw new DataUnavailable(MSG_UNAVAILABLE);
     if (this.cacheTtlMs > 0) this.cache.set(cacheKey, { at: this.clock(), data: d });
     return d;
@@ -402,23 +396,23 @@ export class Lumantir {
       const [d, locked] = await this.attempt("tensao", { regiao: r.tension });
       if (locked) sections.push(section("tension", "Tension", MSG_PLAN, [], true));
       else if (d && d.regiao) {
-        const x = d.regiao || {};
+        const x = obj(d.regiao);
         sections.push(
-          section("tension", "Tension", d.resposta || "", x.nivel !== "calmo" ? points([d.como_ler], 1) : []),
+          section("tension", "Tension", str(d.resposta), x.nivel !== "calmo" ? points([d.como_ler], 1) : []),
         );
       }
     }
     if (r.country) {
       const d = await this.soft("guerras", { pais: r.country });
       if (d.pais) {
-        const ev: Json[] = (d.eventos_24h || {}).principais || [];
+        const ev = records(obj(d.eventos_24h).principais);
         sections.push(
           section(
             "conflict",
             "Conflict",
-            d.resposta || "",
+            str(d.resposta),
             points(
-              ev.filter((e) => e && e.lugar).map((e) => `${e.lugar} · ${e.quando}`),
+              ev.filter((e) => e.lugar).map((e) => `${asText(e.lugar)} · ${asText(e.quando)}`),
               3,
             ),
           ),
@@ -432,20 +426,20 @@ export class Lumantir {
       ]) {
         const [d, locked] = await this.attempt(tool, { area: r.area, limite: 5 });
         if (locked) sections.push(section(key, title, MSG_PLAN, [], true));
-        else if (d && d.area) sections.push(section(key, title, d.resposta || ""));
+        else if (d && d.area) sections.push(section(key, title, str(d.resposta)));
       }
     }
     const evArgs: Record<string, unknown> = r.events ? { regiao: r.events } : { pais: r.country };
     if (evArgs.regiao || evArgs.pais) {
       const d = await this.soft("eventos", { horas: 24, limite: 5, ...evArgs });
-      const ev: Json[] = d.eventos || [];
+      const ev = records(d.eventos);
       if (d.resposta) sections.push(
         section(
           "events",
           "Last 24 hours",
-          d.resposta || "",
+          str(d.resposta),
           points(
-            ev.filter((e) => e && e.titulo).map((e) => `${e.titulo} · ${e.quando}`),
+            ev.filter((e) => e.titulo).map((e) => `${asText(e.titulo)} · ${asText(e.quando)}`),
             5,
           ),
         ),
@@ -462,14 +456,14 @@ export class Lumantir {
   async worry(topic: string): Promise<Report> {
     const sections: Section[] = [];
     const d = await this.soft("previsoes", { busca: topic, limite: 5 });
-    const fc: Json[] = d.previsoes || [];
+    const fc = records(d.previsoes);
     if (fc.length)
-      sections.push(section("forecasts", "The Oracle's forecasts", d.resposta || "", fc.slice(0, 4).map(forecastLine)));
+      sections.push(section("forecasts", "The Oracle's forecasts", str(d.resposta), fc.slice(0, 4).map(forecastLine)));
     const m = await this.soft("mercados", { busca: topic, limite: 3 });
-    if (Array.isArray(m.itens) && m.itens.length)
-      sections.push(section("markets", "Markets", m.resposta || "", m.itens.slice(0, 3).map(marketLine)));
+    const items = records(m.itens);
+    if (items.length) sections.push(section("markets", "Markets", str(m.resposta), items.slice(0, 3).map(marketLine)));
     const g = await this.soft("guerras", { pais: topic });
-    if (g.pais) sections.push(section("conflict", "Conflict", g.resposta || ""));
+    if (g.pais) sections.push(section("conflict", "Conflict", str(g.resposta)));
     const headline = sections.length
       ? sections[0].text
       : `Nothing on the Oracle's radar for “${topic}” right now. Try a country, a market or a shorter word.`;
@@ -487,9 +481,9 @@ export class Lumantir {
       return {
         kind: "whatif",
         subject: shock,
-        headline: d.resposta || "",
-        sections: [section("simulation", "Simulation", d.resposta || "", points(d.porque, 6))],
-        updatedAt: d.atualizado_em ?? null,
+        headline: str(d.resposta),
+        sections: [section("simulation", "Simulation", str(d.resposta), points(d.porque, 6))],
+        updatedAt: optText(d.atualizado_em),
       };
     } catch (e) {
       if (!(e instanceof ToolUnavailable || e instanceof PlanError)) throw e;
@@ -498,13 +492,14 @@ export class Lumantir {
     const sections: Section[] = [];
     for (const word of keywords(shock).slice(0, 2)) {
       const d = await this.soft("previsoes", { busca: word, limite: 4 });
-      if (Array.isArray(d.previsoes) && d.previsoes.length) {
+      const fc = records(d.previsoes);
+      if (fc.length) {
         sections.push(
           section(
             "forecasts",
             `Forecasts about “${word}”`,
-            d.resposta || "",
-            d.previsoes.slice(0, 4).map(forecastLine),
+            str(d.resposta),
+            fc.slice(0, 4).map(forecastLine),
           ),
         );
         break;
@@ -521,27 +516,27 @@ export class Lumantir {
     const g = await this.soft("guerras");
     const m = await this.soft("mercados", { grupo: "principais", limite: 3 });
     const p = await this.soft("placar");
-    const brief: Json = w.resumo_do_dia || {};
-    const risk: Json = w.risco || {};
-    const hot: Json[] = (g.pontos_quentes || []).slice(0, 3);
+    const brief = obj(w.resumo_do_dia);
+    const risk = obj(w.risco);
+    const hot = records(g.pontos_quentes).slice(0, 3);
     const sections: Section[] = [
-      section("risk", `Risk ${risk.nivel ?? "?"}/${risk.de ?? 5}`, w.resposta || "", points(w.porque, 3)),
+      section("risk", `Risk ${asText(risk.nivel ?? "?")}/${asText(risk.de ?? 5)}`, str(w.resposta), points(w.porque, 3)),
       section(
         "conflicts",
         "Hottest conflicts",
-        g.resposta || "",
-        hot.map((q) => `${q.nome}: ${arrow(q.seta_3m)} in 3 months (${q.chance_3m_pct}%)`),
+        str(g.resposta),
+        hot.map((q) => `${asText(q.nome)}: ${arrow(q.seta_3m)} in 3 months (${asText(q.chance_3m_pct)}%)`),
       ),
-      section("markets", "Markets, 1 month", m.resposta || "", (m.itens || []).slice(0, 3).map(marketLine)),
+      section("markets", "Markets, 1 month", str(m.resposta), records(m.itens).slice(0, 3).map(marketLine)),
       section("watch", "What to watch", "", points(brief.o_que_observar, 3)),
-      section("track", "Track record", p.resposta || ""),
+      section("track", "Track record", str(p.resposta)),
     ];
     return {
       kind: "briefing",
-      subject: String(brief.data || "today"),
-      headline: String(brief.titulo || w.resposta || ""),
+      subject: asText(brief.data || "today"),
+      headline: asText(brief.titulo || w.resposta || ""),
       sections,
-      updatedAt: w.atualizado_em ?? null,
+      updatedAt: optText(w.atualizado_em),
     };
   }
 }
@@ -549,39 +544,78 @@ export class Lumantir {
 // ------------------------------------------------------------------------------------------------------------- helpers
 /** Build a `World` from a raw `estado_do_mundo` answer (useful with a cached answer). */
 export function worldFrom(d: Json): World {
-  const risk: Json = d.risco || {};
-  const brief: Json = d.resumo_do_dia || {};
-  const war: Json = d.guerra_no_mundo_3_meses || {};
-  const levels: Json[] = (d.niveis_da_vida || {}).itens || [];
+  const risk = obj(d.risco);
+  const brief = obj(d.resumo_do_dia);
+  const war = obj(d.guerra_no_mundo_3_meses);
+  const levels = records(obj(d.niveis_da_vida).itens);
   return {
-    answer: d.resposta || "",
-    riskLevel: risk.nivel ?? null,
-    riskName: String(risk.nome || ""),
-    riskOf: parseInt(String(risk.de || 5), 10) || 5,
-    updatedAt: d.atualizado_em ?? null,
+    answer: str(d.resposta),
+    riskLevel: optNumber(risk.nivel),
+    riskName: str(risk.nome),
+    riskOf: parseInt(asText(risk.de || 5), 10) || 5,
+    updatedAt: optText(d.atualizado_em),
     why: points(d.porque, 5),
-    title: String(brief.titulo || ""),
-    summary: String(brief.texto || ""),
+    title: str(brief.titulo),
+    summary: str(brief.texto),
     watch: points(brief.o_que_observar, 3),
-    forecasts: (brief.previsoes || []).map((p: Json) => ({
-      question: p.pergunta || "",
-      due: p.vence_em ?? null,
-      chancePct: p.chance_pct ?? null,
-      area: p.area ?? null,
+    forecasts: records(brief.previsoes).map((p) => ({
+      question: str(p.pergunta),
+      due: optText(p.vence_em),
+      chancePct: optNumber(p.chance_pct),
+      area: optText(p.area),
     })),
     levels: levels.map((x) => ({
-      id: String(x.id || ""),
-      level: x.nivel ?? null,
-      label: String(x.rotulo || ""),
-      where: String(x.onde || ""),
+      id: str(x.id),
+      level: optNumber(x.nivel),
+      label: str(x.rotulo),
+      where: str(x.onde),
     })),
-    warArrow: war.seta ?? null,
-    warChancePct: war.chance_pct ?? null,
+    warArrow: optText(war.seta),
+    warChancePct: optNumber(war.chance_pct),
   };
 }
 
 function isObject(v: unknown): v is Json {
   return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** The value as a JSON object, or an empty one. */
+function obj(v: unknown): Json {
+  return isObject(v) ? v : {};
+}
+
+/** The JSON objects in an array (anything else is left out); [] when it is not an array. */
+function records(v: unknown): Json[] {
+  return Array.isArray(v) ? (v as unknown[]).filter(isObject) : [];
+}
+
+/**
+ * A JSON value as text, the way `String()` writes strings, numbers, booleans, null and arrays;
+ * an object as JSON instead of "[object Object]".
+ */
+export function asText(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (v === null || v === undefined || typeof v === "number" || typeof v === "boolean" || typeof v === "bigint")
+    return String(v);
+  if (Array.isArray(v)) return (v as unknown[]).map((x) => (x === null || x === undefined ? "" : asText(x))).join(",");
+  return JSON.stringify(v) ?? "";
+}
+
+/** `v || ""` as text. */
+function str(v: unknown): string {
+  return v ? asText(v) : "";
+}
+
+/** `v ?? null` as text. */
+function optText(v: unknown): string | null {
+  return v === null || v === undefined ? null : asText(v);
+}
+
+/** `v ?? null` as a number (numeric strings included). */
+function optNumber(v: unknown): number | null {
+  if (typeof v === "number") return v;
+  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  return null;
 }
 
 function describe(e: Error): string {
@@ -602,7 +636,7 @@ function parseBody(ctype: string, text: string): Json {
     for (const line of text.split(/\r?\n/)) {
       if (line.startsWith("data:")) {
         try {
-          last = JSON.parse(line.slice(5).trim());
+          last = obj(JSON.parse(line.slice(5).trim()));
         } catch {
           continue;
         }
@@ -617,7 +651,7 @@ function parseBody(ctype: string, text: string): Json {
     throw new LumantirError("Lumantir sent an answer that is not JSON.");
   }
   if (!isObject(msg)) throw new LumantirError("Unexpected answer from Lumantir.");
-  if ("erro" in msg && !("result" in msg)) throw new LumantirError(String(msg.erro));
+  if ("erro" in msg && !("result" in msg)) throw new LumantirError(asText(msg.erro));
   return msg;
 }
 
@@ -662,25 +696,26 @@ export const ARROWS: Record<string, string> = {
 };
 
 export function arrow(s: unknown): string {
-  const k = String(s ?? "").toLowerCase();
-  return ARROWS[k] ?? (s ? String(s) : "—");
+  const k = asText(s ?? "").toLowerCase();
+  return ARROWS[k] ?? (s ? asText(s) : "—");
 }
 
 export function forecastLine(p: Json): string {
   const c = p.chance_oraculo_pct;
   let tail: string;
   if ((c === null || c === undefined) && p.valor_oraculo !== null && p.valor_oraculo !== undefined)
-    tail = `${p.valor_oraculo}`;
-  else if (c !== null && c !== undefined) tail = c >= 50 ? `${c}% yes` : `${100 - c}% no`;
+    tail = asText(p.valor_oraculo);
+  else if (c !== null && c !== undefined) tail = Number(c) >= 50 ? `${asText(c)}% yes` : `${100 - Number(c)}% no`;
   else tail = "—";
-  return `${p.pergunta ?? ""} → ${tail}, due ${p.vence_em ?? "?"}`;
+  return `${asText(p.pergunta ?? "")} → ${tail}, due ${asText(p.vence_em ?? "?")}`;
 }
 
 export function marketLine(i: Json): string {
-  const s: Json = (i.setas || {})["1m"] || {};
+  const s = obj(obj(i.setas)["1m"]);
   const c = s.chance_subir_pct;
-  const side = c === null || c === undefined ? "—" : c >= 50 ? `${c}% up` : `${100 - c}% not up`;
-  return `${i.nome ?? ""}: ${arrow(s.seta)} (${side})`;
+  const side =
+    c === null || c === undefined ? "—" : Number(c) >= 50 ? `${asText(c)}% up` : `${100 - Number(c)}% not up`;
+  return `${asText(i.nome ?? "")}: ${arrow(s.seta)} (${side})`;
 }
 
 const STOP = new Set(

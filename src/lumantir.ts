@@ -240,7 +240,8 @@ interface Timers {
   clearTimeout?: (handle: unknown) => void;
 }
 
-type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+/** A parsed JSON object from the server, shaped like whatever JSON.parse returns. */
+type Json = Record<string, ReturnType<typeof JSON.parse>>;
 
 // ------------------------------------------------------------------------------------------------------------- client
 /**

@@ -15,6 +15,15 @@ interface LumantirSettings {
 
 const DEFAULTS: LumantirSettings = { apiKey: "", folder: "", heading: DEFAULT_HEADING, autoInsert: false, lastAutoDay: "" };
 
+/** The parts of Obsidian's internal plugin registry that the core Daily Notes settings live in. */
+interface CorePlugin {
+  enabled?: boolean;
+  instance?: { options?: unknown };
+}
+interface AppWithInternals {
+  internalPlugins?: { getPluginById?: (id: string) => CorePlugin | undefined; plugins?: Record<string, CorePlugin> };
+}
+
 interface DailyNotesOptions {
   folder?: string;
   format?: string;
@@ -95,8 +104,7 @@ export default class LumantirPlugin extends Plugin {
 
   /** The core Daily Notes settings, when that plugin is on. */
   private dailyNotesOptions(): DailyNotesOptions | null {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const internal = (this.app as any).internalPlugins;
+    const internal = (this.app as unknown as AppWithInternals).internalPlugins;
     const plugin = internal?.getPluginById?.("daily-notes") ?? internal?.plugins?.["daily-notes"];
     if (!plugin?.enabled) return null;
     const options = plugin.instance?.options;
@@ -147,7 +155,8 @@ export default class LumantirPlugin extends Plugin {
       }
       file = await vault.create(path, "");
     }
-    const note = file as TFile;
+    if (!(file instanceof TFile)) return false;
+    const note = file;
     await vault.process(note, (content) => addBriefingToNote(content, this.settings.heading, block, iso));
     if (open) {
       const active = this.app.workspace.getActiveViewOfType(MarkdownView);

@@ -3,7 +3,7 @@
     "module": "commonjs",
     "moduleResolution": "node10",
     "target": "ES2020",
-    "lib": ["ES2020", "ES2021.String"],
+    "lib": ["DOM", "ES2020", "ES2021.String"],
     "types": [],
     "strict": true,
     "skipLibCheck": true,

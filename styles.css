@@ -74,3 +74,9 @@
 .lumantir-settings a {
   color: #f0a019;
 }
+
+.lumantir-settings.lumantir-header,
+.lumantir-settings.lumantir-footer {
+  display: block;
+  border-top: none;
+}

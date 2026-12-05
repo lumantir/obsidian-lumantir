@@ -1,0 +1,76 @@
+/* Lumantir: brand orange callout for the briefing, and the settings header. */
+
+.callout[data-callout="lumantir"] {
+  --callout-color: 240, 160, 25;
+  --callout-icon: lucide-globe-2;
+  border-radius: 18px;
+  padding: 18px 22px;
+  border: 1px solid rgba(250, 250, 249, 0.1);
+}
+
+.theme-dark .callout[data-callout="lumantir"] {
+  background-color: #1b1a17;
+}
+
+.callout[data-callout="lumantir"] .callout-title {
+  color: #f0a019;
+  font-weight: 600;
+}
+
+.callout[data-callout="lumantir"] .callout-content strong {
+  color: #f0a019;
+  letter-spacing: 0.08em;
+  font-size: 0.85em;
+}
+
+.lumantir-settings .lumantir-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 6px;
+}
+
+.lumantir-settings .lumantir-brand img {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+
+.lumantir-settings .lumantir-word {
+  color: #f0a019;
+  font-weight: 600;
+  letter-spacing: 0.32em;
+  font-size: 13px;
+}
+
+.lumantir-settings .lumantir-live {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.lumantir-settings .lumantir-live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #3dd68c;
+  box-shadow: 0 0 0 3px rgba(61, 214, 140, 0.15);
+}
+
+.lumantir-settings .lumantir-tagline {
+  color: var(--text-muted);
+  margin: 0 0 18px;
+}
+
+.lumantir-settings .lumantir-note {
+  color: var(--text-faint);
+  font-size: 12px;
+  margin-top: 18px;
+}
+
+.lumantir-settings a {
+  color: #f0a019;
+}

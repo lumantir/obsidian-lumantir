@@ -1,0 +1,242 @@
+import { App, Editor, MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, moment, normalizePath, requestUrl } from "obsidian";
+import { FetchLike, KEY_URL, Lumantir, LumantirError, Report } from "./lumantir";
+import { DEFAULT_FORMAT, DEFAULT_HEADING, addBriefingToNote, briefingToMarkdown, dailyNotePath, hasBriefing, parentFolders } from "./briefing";
+
+const LOGO_URL = "https://raw.githubusercontent.com/lumantir/claude-plugin/main/lumantir/.claude-plugin/icon.png";
+
+interface LumantirSettings {
+  apiKey: string;
+  folder: string;
+  heading: string;
+  autoInsert: boolean;
+  /** Last day the auto-insert ran (YYYY-MM-DD in the note's format), so it runs once per day. */
+  lastAutoDay: string;
+}
+
+const DEFAULTS: LumantirSettings = { apiKey: "", folder: "", heading: DEFAULT_HEADING, autoInsert: false, lastAutoDay: "" };
+
+interface DailyNotesOptions {
+  folder?: string;
+  format?: string;
+}
+
+/** Obsidian's requestUrl shaped like fetch, so the client stays the same everywhere (and works on mobile). */
+const obsidianFetch: FetchLike = async (url, init) => {
+  const headers: Record<string, string> = {};
+  let contentType: string | undefined;
+  for (const [k, v] of Object.entries(init.headers)) {
+    if (k.toLowerCase() === "content-type") contentType = v;
+    else headers[k] = v;
+  }
+  const r = await requestUrl({ url, method: init.method, headers, body: init.body, contentType, throw: false });
+  const lower: Record<string, string> = {};
+  for (const [k, v] of Object.entries(r.headers || {})) lower[k.toLowerCase()] = String(v);
+  return {
+    status: r.status,
+    headers: { get: (name: string) => lower[name.toLowerCase()] ?? null },
+    text: async () => r.text,
+  };
+};
+
+export default class LumantirPlugin extends Plugin {
+  settings: LumantirSettings = { ...DEFAULTS };
+  private running: Promise<Report> | null = null;
+
+  async onload(): Promise<void> {
+    await this.loadSettings();
+
+    this.addCommand({
+      id: "insert-briefing",
+      name: "Insert today's briefing",
+      editorCallback: async (editor: Editor) => {
+        const report = await this.fetchBriefing();
+        if (!report) return;
+        editor.replaceSelection(briefingToMarkdown(report, this.today().iso) + "\n");
+      },
+    });
+
+    this.addCommand({
+      id: "add-briefing-to-daily-note",
+      name: "Add briefing to today's daily note",
+      callback: () => void this.addToDailyNote(true),
+    });
+
+    this.addSettingTab(new LumantirSettingTab(this.app, this));
+
+    this.app.workspace.onLayoutReady(() => {
+      if (!this.settings.autoInsert || !this.settings.apiKey) return;
+      const day = this.today().iso;
+      if (this.settings.lastAutoDay === day) return;
+      void this.addToDailyNote(false).then(async (ok) => {
+        if (ok) {
+          this.settings.lastAutoDay = day;
+          await this.saveSettings();
+        }
+      });
+    });
+  }
+
+  async loadSettings(): Promise<void> {
+    this.settings = { ...DEFAULTS, ...((await this.loadData()) as Partial<LumantirSettings> | null) };
+  }
+
+  async saveSettings(): Promise<void> {
+    await this.saveData(this.settings);
+  }
+
+  /** Today's date in ISO form and as the daily note's file name. */
+  private today(): { iso: string; path: string } {
+    const now = moment();
+    const core = this.dailyNotesOptions();
+    const format = (core?.format || "").trim() || DEFAULT_FORMAT;
+    const folder = core ? core.folder || "" : this.settings.folder;
+    return { iso: now.format("YYYY-MM-DD"), path: normalizePath(dailyNotePath(folder, now.format(format))) };
+  }
+
+  /** The core Daily Notes settings, when that plugin is on. */
+  private dailyNotesOptions(): DailyNotesOptions | null {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const internal = (this.app as any).internalPlugins;
+    const plugin = internal?.getPluginById?.("daily-notes") ?? internal?.plugins?.["daily-notes"];
+    if (!plugin?.enabled) return null;
+    const options = plugin.instance?.options;
+    return options && typeof options === "object" ? (options as DailyNotesOptions) : {};
+  }
+
+  private client(): Lumantir {
+    return new Lumantir({ apiKey: this.settings.apiKey, fetch: obsidianFetch, userAgent: `obsidian-lumantir/${this.manifest.version}` });
+  }
+
+  /** One briefing at a time; shows a notice on failure and returns null. */
+  async fetchBriefing(): Promise<Report | null> {
+    if (!this.settings.apiKey) {
+      new Notice(`Add your Lumantir key in Settings → Lumantir. Get one at ${KEY_URL}`, 8000);
+      return null;
+    }
+    try {
+      this.running ??= this.client().briefing();
+      return await this.running;
+    } catch (e) {
+      const msg = e instanceof LumantirError || e instanceof Error ? e.message : String(e);
+      new Notice(`Lumantir: ${msg}`, 8000);
+      return null;
+    } finally {
+      this.running = null;
+    }
+  }
+
+  /** Find or create today's daily note and add the briefing under the heading, once per day. */
+  async addToDailyNote(open: boolean): Promise<boolean> {
+    const { iso, path } = this.today();
+    const vault = this.app.vault;
+    let file = vault.getAbstractFileByPath(path);
+    if (file instanceof TFile && hasBriefing(await vault.read(file), iso)) {
+      if (open) {
+        new Notice("Today's briefing is already in the daily note.");
+        await this.app.workspace.getLeaf(false).openFile(file);
+      }
+      return true;
+    }
+    const report = await this.fetchBriefing();
+    if (!report) return false;
+    const block = briefingToMarkdown(report, iso);
+
+    if (!(file instanceof TFile)) {
+      for (const folder of parentFolders(path)) {
+        if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder);
+      }
+      file = await vault.create(path, "");
+    }
+    const note = file as TFile;
+    await vault.process(note, (content) => addBriefingToNote(content, this.settings.heading, block, iso));
+    if (open) {
+      const active = this.app.workspace.getActiveViewOfType(MarkdownView);
+      if (active?.file?.path !== note.path) await this.app.workspace.getLeaf(false).openFile(note);
+      new Notice("Lumantir briefing added.");
+    }
+    return true;
+  }
+}
+
+class LumantirSettingTab extends PluginSettingTab {
+  constructor(
+    app: App,
+    private plugin: LumantirPlugin,
+  ) {
+    super(app, plugin);
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+    containerEl.addClass("lumantir-settings");
+
+    const brand = containerEl.createDiv({ cls: "lumantir-brand" });
+    brand.createEl("img", { attr: { src: LOGO_URL, alt: "" } });
+    brand.createSpan({ cls: "lumantir-word", text: "L U M A N T I R" });
+    const live = brand.createSpan({ cls: "lumantir-live" });
+    live.createEl("i");
+    live.appendText("live");
+    containerEl.createEl("p", { cls: "lumantir-tagline", text: "Today's world briefing in your daily note." });
+
+    new Setting(containerEl)
+      .setName("API key")
+      .setDesc(
+        createFragment((f) => {
+          f.appendText("Your lum_... key. ");
+          f.createEl("a", { text: "Get your key", href: KEY_URL });
+        }),
+      )
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text
+          .setPlaceholder("lum_...")
+          .setValue(this.plugin.settings.apiKey)
+          .onChange(async (value) => {
+            this.plugin.settings.apiKey = value.trim();
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Daily notes folder")
+      .setDesc("Used only when the core Daily notes plugin is off. Notes are named YYYY-MM-DD.md.")
+      .addText((text) =>
+        text
+          .setPlaceholder("Journal")
+          .setValue(this.plugin.settings.folder)
+          .onChange(async (value) => {
+            this.plugin.settings.folder = value.trim();
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName("Heading")
+      .setDesc("The briefing goes under this heading in the daily note.")
+      .addText((text) =>
+        text
+          .setPlaceholder(DEFAULT_HEADING)
+          .setValue(this.plugin.settings.heading)
+          .onChange(async (value) => {
+            this.plugin.settings.heading = value.trim() || DEFAULT_HEADING;
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(containerEl)
+      .setName("Add on startup")
+      .setDesc("Once a day, when Obsidian opens, add the briefing to today's daily note.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.autoInsert).onChange(async (value) => {
+          this.plugin.settings.autoInsert = value;
+          await this.plugin.saveSettings();
+        }),
+      );
+
+    containerEl.createEl("p", {
+      cls: "lumantir-note",
+      text: "Each briefing uses 4 of your plan's daily requests. Calls go only to lumantir.com over HTTPS with your key.",
+    });
+  }
+}

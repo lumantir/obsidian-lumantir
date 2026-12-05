@@ -1,6 +1,6 @@
 {
   "name": "obsidian-lumantir",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Today's world briefing from Lumantir in your daily note.",
   "main": "main.js",
   "license": "MIT",

@@ -6,7 +6,7 @@
 <p align="center"><b>The whole world, live, in your daily note.</b><br><sub>We compute the future.</sub></p>
 
 <p align="center">
-  <a href="https://lumantir.com/en/agente/"><img alt="Get your key" src="https://img.shields.io/badge/get%20your%20key-lumantir.com-F0A019?style=flat-square&labelColor=0F0E0D"></a>
+  <a href="https://lumantir.com/en/agent/"><img alt="Get your key" src="https://img.shields.io/badge/get%20your%20key-lumantir.com-F0A019?style=flat-square&labelColor=0F0E0D"></a>
   <img alt="Obsidian" src="https://img.shields.io/badge/obsidian-1.4%2B-FAFAF9?style=flat-square&labelColor=0F0E0D">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-85827C?style=flat-square&labelColor=0F0E0D">
 </p>
@@ -47,7 +47,7 @@
 ## Install
 
 1. In Obsidian, open **Settings → Community plugins → Browse**, search for **Lumantir** and install it.
-2. Copy your `lum_...` key from **[lumantir.com/en/agente](https://lumantir.com/en/agente/)**.
+2. Copy your `lum_...` key from **[lumantir.com/en/agent](https://lumantir.com/en/agent/)**.
 3. Open **Settings → Lumantir** and paste the key.
 
 Manual install: copy `main.js`, `manifest.json` and `styles.css` from the latest release into `<your vault>/.obsidian/plugins/lumantir/`.
@@ -89,7 +89,7 @@ Releases: bump with `npm version patch` (updates `manifest.json` and `versions.j
 
 ## License
 
-MIT for this code. The answers belong to Lumantir and follow the [terms of use](https://lumantir.com/en/agente/#termos): personal or internal use, no resale, no model training.
+MIT for this code. The answers belong to Lumantir and follow the [terms of use](https://lumantir.com/en/agent/#termos): personal or internal use, no resale, no model training.
 
 ---
 

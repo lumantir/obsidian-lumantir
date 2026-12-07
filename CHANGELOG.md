@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.3
+
+- Calls the Lumantir tools by their English names (`world_state`, `wars`, `markets`, `forecasts`, `events`, `tension`, `air_traffic`, `vessels`, `what_if`, `track_record`) with English arguments (`language`, `limit`, `region`, `query`...). The server still accepts the old Portuguese names, so earlier versions keep working.
+
 ## 0.1.2
 
 - Typed server answers: every JSON value is narrowed before use (no `any`, no unsafe member access or calls).
